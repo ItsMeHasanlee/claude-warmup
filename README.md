@@ -36,15 +36,15 @@ Claude Pro/Max usage runs on a rolling **5-hour window**: it starts the moment y
 | Promise | Predictable resets, stated plainly | "Beat the limit / unlock hours" |
 | Schedule | **Your choice**: 24/7 cadence *or* workday-anchored | Usually one fixed mode |
 | Footprint | Leanest possible ping: Haiku, no session persisted | Often heavier prompts |
-| Infra | Pure GitHub Actions, no servers, **$0** | Sometimes an external host |
-| Security | Read-only token scope, no PR triggers, encrypted secret | Varies |
+| Infra | GitHub Actions + a free Cloudflare cron that fires on the minute, **$0** | Sometimes an external host |
+| Security | No workflow token permissions, no PR triggers, encrypted secrets | Varies |
 | Stance | Transparent + compliance-first | Often silent on the terms |
 
 ## How it works
 
 ```
-GitHub Actions (your schedule)
-        |
+Cloudflare cron (your schedule, on the minute)
+        |   starts the workflow through the GitHub API
         v
   throwaway runner  ->  installs the Claude Code CLI
         |
@@ -68,21 +68,27 @@ Nothing is stored. The runner is wiped after each run, so there is no chat histo
 3. **Add the token as a secret:** `Settings -> Secrets and variables -> Actions -> New repository secret`
    - **Name:** `CLAUDE_CODE_OAUTH_TOKEN`
    - **Value:** the token from step 1
-4. **Pick your schedule:** edit the `cron` line in `.github/workflows/warmup.yml` (see [Configuration](#configuration); times are UTC).
-5. **Test:** `Actions -> WarmWindow -> Run workflow`. A green check means you're done.
+4. **Test:** `Actions -> WarmWindow -> Run workflow`. A green check means the ping works.
+5. **Set up the trigger** (free Cloudflare account), from the `trigger/` folder:
+   - In `wrangler.toml`, set `REPO` to your repo and pick your `crons` (see [Configuration](#configuration); times are UTC).
+   - Create a [fine-grained token](https://github.com/settings/personal-access-tokens/new) for this repo only, permission **Actions: Read and write**.
+   ```bash
+   npx wrangler login
+   npx wrangler deploy
+   npx wrangler secret put GITHUB_TOKEN    # paste the fine-grained token
+   ```
 
 ## Configuration
 
-GitHub Actions cron runs in **UTC only** (there is no timezone field), so you convert from your local time. Pick whichever mode fits how you work.
+The schedule lives in `trigger/wrangler.toml`. Cloudflare cron runs in **UTC only**, so you convert from your local time. Pick whichever mode fits how you work.
 
 ### Mode A: Predictable all day (default)
 
 A ping every 6 hours, around the clock. Best if your hours are irregular or you just want resets you can rely on at any time.
 
-```yaml
-on:
-  schedule:
-    - cron: '0 0,6,12,18 * * *'   # 00:00 06:00 12:00 18:00 UTC
+```toml
+[triggers]
+crons = ["0 0,6,12,18 * * *"]   # 00:00 06:00 12:00 18:00 UTC
 ```
 
 **Why 6 hours, not the 5-hour window length?** The extra hour is a deliberate **buffer**: it guarantees each ping lands *after* the previous window expired, so you always start a clean one. And 6 divides 24 evenly (4 equal slots a day), so the schedule stays locked to the same clock times forever, with **no drift**.
@@ -109,9 +115,9 @@ Convert your local warmup time to UTC for the cron:
 
 **Cover the afternoon too:** add a second ping six hours later. Baku `0 2,8 * * 1-5` warms 06:00 and 12:00 local, so fresh windows land at 11:00 and 17:00.
 
-### Heads-up: GitHub cron is best-effort
+### Why not GitHub's own cron?
 
-GitHub's scheduled runs usually fire a few minutes late and, under heavy load, can be **delayed 10 to 30 minutes or skipped**. Both modes absorb this: Mode A's 6-hour buffer and Mode B's 3-hour head start mean a late ping still lands where you need it.
+GitHub's `schedule` trigger is best-effort. In practice it skipped about half of the runs and started the rest **1 to 3 hours late**, so the reset time was anything but predictable. Cloudflare cron fires on the minute and a manual workflow start begins within seconds.
 
 > **Tip:** check your current window any time with `/usage` in Claude Code, or at claude.ai/settings/usage.
 
@@ -122,7 +128,8 @@ GitHub's scheduled runs usually fire a few minutes late and, under heavy load, c
 - Your token lives in an **encrypted GitHub Actions secret**: never in the code, never in git history.
 - The workflow references it only as `${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}` and **never prints it**; GitHub masks secrets in logs.
 - The workflow has **no `pull_request` trigger**, so a fork can never run it against your secret.
-- Default workflow token permissions are set to **read-only**.
+- The workflow's own GitHub token has **no permissions** at all.
+- The Cloudflare Worker holds a fine-grained token that can only start workflows in this one repo. It has no public URL; only its cron runs it.
 - If a token is ever exposed, revoke it and run `claude setup-token` again.
 
 ## Compliance & responsible use
@@ -141,7 +148,7 @@ WarmWindow is designed to be used **honestly and within the rules**:
 
 **Will it clutter my chat history?** No. Each run happens quietly in the background on a throwaway machine. It never opens a real chat, so nothing shows up in claude.ai.
 
-**Does it cost anything?** No servers and no API billing. It runs on free GitHub Actions, and the single Haiku ping sits inside your existing subscription.
+**Does it cost anything?** No servers and no API billing. It runs on free GitHub Actions and the free Cloudflare Workers plan, and the single Haiku ping sits inside your existing subscription.
 
 **Is my token safe in a public repo?** Yes. Secrets are encrypted and never stored in files. See [Security](#security).
 

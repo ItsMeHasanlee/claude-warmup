@@ -1,19 +1,16 @@
 name: WarmWindow
 
+# Started at exact times by the Cloudflare Worker in trigger/ (cron in
+# trigger/wrangler.toml). GitHub's own `schedule` trigger is not used: under
+# load it drops runs or starts them hours late.
 on:
-  schedule:
-    # Times are UTC. Every 6 hours: 00:00, 06:00, 12:00, 18:00 UTC.
-    # The ~1h buffer over the 5h window absorbs cron jitter, so every ping
-    # reliably lands in a fresh window. 6 divides 24 evenly -> no drift.
-    - cron: '0 0,6,12,18 * * *'
   workflow_dispatch:
 
 concurrency:
   group: warmwindow
   cancel-in-progress: false
 
-permissions:
-  actions: write
+permissions: {}
 
 jobs:
   warmup:
@@ -32,12 +29,3 @@ jobs:
         env:
           CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
         run: claude -p "hello world!" --model haiku --no-session-persistence
-
-      # GitHub disables scheduled workflows after 60 days without repository
-      # activity. Re-enabling through the API on every run resets that clock,
-      # so the schedule keeps running without dummy commits.
-      - name: Keep schedule alive
-        if: always()
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: gh api -X PUT "repos/${{ github.repository }}/actions/workflows/warmup.yml/enable"
