@@ -27,15 +27,15 @@ Claude Pro/Max usage runs on a rolling **5-hour window**: it starts the moment y
 **WarmWindow** sends one minimal message on a fixed schedule, so your window always opens at times *you* pick. No more guessing when the next reset hits.
 
 > **The honest part. Read this first.**
-> WarmWindow does **not** give you extra usage, raise your limits, or bypass anything. It only makes your reset times **predictable**. One ping per window is all it takes; more would simply be waste. If you're looking for "more quota," this isn't that tool, and no honest tool is.
+> WarmWindow does **not** give you extra usage, raise your limits, or bypass anything. It only makes your reset times **predictable**. One ping per window is all it takes (a spare follows 5 minutes later, in case the first one fails). If you're looking for "more quota," this isn't that tool, and no honest tool is.
 
 ## Why it's different
 
 | | **WarmWindow** | Typical warmup scripts |
 |---|---|---|
 | Promise | Predictable resets, stated plainly | "Beat the limit / unlock hours" |
-| Schedule | **Your choice**: 24/7 cadence *or* workday-anchored | Usually one fixed mode |
-| Footprint | Leanest possible ping: Haiku, no session persisted | Often heavier prompts |
+| Schedule | Every 5 hours, with one rest while **you** sleep | Usually one fixed mode |
+| Footprint | About 450 tokens a ping: Haiku, no tools, no session persisted | Often heavier prompts |
 | Infra | GitHub Actions + a free Cloudflare cron that fires on the minute, **$0** | Sometimes an external host |
 | Security | No workflow token permissions, no PR triggers, encrypted secrets | Varies |
 | Stance | Transparent + compliance-first | Often silent on the terms |
@@ -49,7 +49,7 @@ Cloudflare cron (your schedule, on the minute)
   throwaway runner  ->  installs the Claude Code CLI
         |
         v
-  claude -p "hello world!" --model haiku --no-session-persistence
+  claude -p "hi" --model haiku   (no tools, one-line system prompt)
         |   (authenticates with YOUR OAuth token, stored as an encrypted secret)
         v
   your 5-hour window opens at a predictable time  ->  runner is destroyed
@@ -71,7 +71,7 @@ Nothing is stored. The runner is wiped after each run, so there is no chat histo
 4. **Test:** `Actions -> WarmWindow -> Run workflow`. A green check means the ping works.
 5. **Set up the trigger** (free Cloudflare account), from the `trigger/` folder:
    - In `wrangler.toml`, set `REPO` to your repo and pick your `crons` (see [Configuration](#configuration); times are UTC).
-   - Create a [fine-grained token](https://github.com/settings/personal-access-tokens/new) for this repo only, permission **Actions: Read and write**.
+   - Create a [fine-grained token](https://github.com/settings/personal-access-tokens/new?name=claude-warmup-trigger&expires_in=none&actions=write) (the link fills in **Actions: Read and write** and **no expiration**) and choose **only this repository**.
    ```bash
    npx wrangler login
    npx wrangler deploy
@@ -80,40 +80,24 @@ Nothing is stored. The runner is wiped after each run, so there is no chat histo
 
 ## Configuration
 
-The schedule lives in `trigger/wrangler.toml`. Cloudflare cron runs in **UTC only**, so you convert from your local time. Pick whichever mode fits how you work.
+The timetable lives in `trigger/wrangler.toml`. Cloudflare cron runs in **UTC**, so convert from your local time: `UTC = local - your offset`.
 
-### Mode A: Predictable all day (default)
+**One rule:** find the 4 hours when you are surely asleep. The first ping goes at the end of them, then one every 5 hours.
 
-A ping every 6 hours, around the clock. Best if your hours are irregular or you just want resets you can rely on at any time.
+| Asleep | Pings (local) | Resets (local) |
+|---|---|---|
+| 00:00 to 04:00 | 04:00 09:00 14:00 19:00 | 09:00 14:00 19:00 00:00 |
+| 02:00 to 06:00 | 06:00 11:00 16:00 21:00 | 11:00 16:00 21:00 02:00 |
+| 04:00 to 08:00 | 08:00 13:00 18:00 23:00 | 13:00 18:00 23:00 04:00 |
+
+This repo uses the last row, in Baku (UTC+4):
 
 ```toml
 [triggers]
-crons = ["0 0,6,12,18 * * *"]   # 00:00 06:00 12:00 18:00 UTC
+crons = ["0,5 4,9,14,19 * * *"]   # minute 0, and the spare ping at minute 5
 ```
 
-**Why 6 hours, not the 5-hour window length?** The extra hour is a deliberate **buffer**: it guarantees each ping lands *after* the previous window expired, so you always start a clean one. And 6 divides 24 evenly (4 equal slots a day), so the schedule stays locked to the same clock times forever, with **no drift**.
-
-### Mode B: Anchored to your workday (great for 9-to-5)
-
-One warmup a few hours before you start, so your window resets *into* your morning instead of at a random time. The window is **5 hours**, so:
-
-> **reset time = warmup time + 5 hours**
-
-Want to arrive at 09:00 and have your window refresh at 11:00? Warm up at **06:00 local** (`06:00 + 5h = 11:00`). You start on a nearly-full window, and your own work rolls the next one into the afternoon.
-
-Convert your local warmup time to UTC for the cron:
-
-| You start work | Warm up (local) | Timezone | cron (UTC) |
-|---|---|---|---|
-| 09:00 | 06:00 | London (UTC+0) | `0 6 * * 1-5` |
-| 09:00 | 06:00 | New York (UTC-5) | `0 11 * * 1-5` |
-| 09:00 | 06:00 | Baku (UTC+4) | `0 2 * * 1-5` |
-
-> Rule of thumb: `UTC = local - your_offset`. The `1-5` means Monday to Friday (drop it for every day).
-
-> Daylight saving shifts these: in summer **London** is UTC+1 (`0 5 * * 1-5`) and **New York** is UTC-4 (`0 10 * * 1-5`). **Baku** stays UTC+4 all year.
-
-**Cover the afternoon too:** add a second ping six hours later. Baku `0 2,8 * * 1-5` warms 06:00 and 12:00 local, so fresh windows land at 11:00 and 17:00.
+Where clocks change for summer, move the cron by an hour too, or the resets move instead.
 
 ### Why not GitHub's own cron?
 
@@ -121,7 +105,7 @@ GitHub's `schedule` trigger is best-effort. In practice it skipped about half of
 
 > **Tip:** check your current window any time with `/usage` in Claude Code, or at claude.ai/settings/usage.
 
-> **Why so simple?** WarmWindow is intentionally stateless: no usage polling, no adaptive retries. See [DESIGN.md](DESIGN.md) for why a fixed schedule beats a "smarter" one, even when a ping lands at an awkward moment.
+> **Why 5 hours, why a rest, why not something smarter?** See [DESIGN.md](DESIGN.md).
 
 ## Security
 
@@ -131,13 +115,14 @@ GitHub's `schedule` trigger is best-effort. In practice it skipped about half of
 - The workflow's own GitHub token has **no permissions** at all.
 - The Cloudflare Worker holds a fine-grained token that can only start workflows in this one repo. It has no public URL; only its cron runs it.
 - If a token is ever exposed, revoke it and run `claude setup-token` again.
+- The Claude token lasts one year. When a token runs out, a run turns red and GitHub e-mails you.
 
 ## Compliance & responsible use
 
 WarmWindow is designed to be used **honestly and within the rules**:
 
 - It uses **only** the official Claude Code CLI and **your own** account credentials.
-- It sends **one minimal request** per window. It does not scrape, parallelize, share accounts, or attempt to exceed any limit.
+- It sends **one minimal request** per window, and one spare. It does not scrape, parallelize, share accounts, or attempt to exceed any limit.
 - It grants **no extra quota**, only predictable timing.
 
 **You are responsible** for ensuring your usage complies with [Anthropic's Consumer Terms](https://www.anthropic.com/legal/consumer-terms) and [Usage Policy](https://www.anthropic.com/legal/aup). Automated, scheduled requests against your own account are at your own discretion and risk. If those terms prohibit scheduled keep-alive requests, **do not use this tool.**
@@ -148,7 +133,7 @@ WarmWindow is designed to be used **honestly and within the rules**:
 
 **Will it clutter my chat history?** No. Each run happens quietly in the background on a throwaway machine. It never opens a real chat, so nothing shows up in claude.ai.
 
-**Does it cost anything?** No servers and no API billing. It runs on free GitHub Actions and the free Cloudflare Workers plan, and the single Haiku ping sits inside your existing subscription.
+**Does it cost anything?** No servers and no API billing. It runs on free GitHub Actions and the free Cloudflare Workers plan, and the small Haiku pings sit inside your existing subscription.
 
 **Is my token safe in a public repo?** Yes. Secrets are encrypted and never stored in files. See [Security](#security).
 

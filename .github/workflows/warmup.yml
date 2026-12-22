@@ -1,10 +1,14 @@
 name: WarmWindow
 
-# Started at exact times by the Cloudflare Worker in trigger/ (cron in
+# Started on the minute by the Cloudflare Worker in trigger/ (timetable in
 # trigger/wrangler.toml). GitHub's own `schedule` trigger is not used: under
 # load it drops runs or starts them hours late.
 on:
   workflow_dispatch:
+    inputs:
+      warning:
+        description: Filled in by the trigger when its GitHub token is about to expire
+        type: string
 
 concurrency:
   group: warmwindow
@@ -17,6 +21,14 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
+      - name: Pass on the trigger's warning
+        if: inputs.warning != ''
+        env:
+          WARNING: ${{ inputs.warning }}
+        run: |
+          echo "::error::$WARNING"
+          exit 1
+
       - name: Install Claude Code
         run: |
           npm install -g @anthropic-ai/claude-code
@@ -28,4 +40,14 @@ jobs:
       - name: Send warmup ping
         env:
           CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
-        run: claude -p "hello world!" --model haiku --no-session-persistence
+        run: |
+          # No tools and a one-line system prompt keep a ping near 450 tokens.
+          if claude -p "hi" --model haiku --system-prompt "Reply with ok." --tools "" --no-session-persistence > reply.txt 2>&1; then
+            echo "Claude answered."
+          elif grep -q "hit your .*limit" reply.txt; then
+            echo "The limit is used up, so no window can open now. Not an error."
+          else
+            cat reply.txt
+            echo "::error::The ping failed. If the token has expired, run 'claude setup-token' and replace the secret CLAUDE_CODE_OAUTH_TOKEN."
+            exit 1
+          fi
